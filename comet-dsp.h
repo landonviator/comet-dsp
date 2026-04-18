@@ -30,3 +30,4 @@ The block below describes the properties of this module, and is read by
 #include <juce_dsp/juce_dsp.h>
 #include "modules/dsp/distortion/Circle_Map.h"
 #include "modules/dsp/distortion/Class_B_Amp.h"
+#include "modules/dsp/eq/Filter.h"

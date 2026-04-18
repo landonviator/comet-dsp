@@ -29,6 +29,11 @@ namespace comet
                 smoother.reset(spec.sampleRate, 0.02);
             }
 
+            for (auto &smoother: m_drive_compensate)
+            {
+                smoother.reset(spec.sampleRate, 0.02);
+            }
+
             for (auto& filter : m_negative_dc) {
                 filter.prepare(spec);
                 filter.setType(juce::dsp::LinkwitzRileyFilterType::highpass);
@@ -40,6 +45,16 @@ namespace comet
                 filter.setType(juce::dsp::LinkwitzRileyFilterType::highpass);
                 filter.setCutoffFrequency(5.0f);
             }
+
+            m_low_shelf_cut.prepare(spec);
+            m_low_shelf_cut.setFilterType(Filter<SampleType>::FilterType::kLowShelf);
+            m_low_shelf_cut.setCutoffFrequency(m_band_split_cutoff);
+            m_low_shelf_cut.setGain(-10.0f);
+
+            m_low_shelf_amp.prepare(spec);
+            m_low_shelf_amp.setFilterType(Filter<SampleType>::FilterType::kLowShelf);
+            m_low_shelf_amp.setCutoffFrequency(m_band_split_cutoff);
+            m_low_shelf_amp.setGain(10.0f);
         }
 
         template<typename ProcessContext>
@@ -53,6 +68,8 @@ namespace comet
             jassert(inputBlock.getNumChannels() == numChannels);
             jassert(inputBlock.getNumSamples() == numSamples);
 
+            m_low_shelf_cut.process(context);
+
             for (size_t channel = 0; channel < numChannels; ++channel)
             {
                 auto *inputSamples = inputBlock.getChannelPointer(channel);
@@ -62,6 +79,7 @@ namespace comet
                 {
                     const auto chIdx = juce::jmin<int>(static_cast<int>(channel), 1);
                     const SampleType drive = m_drive_smoothers[chIdx].getNextValue();
+                    const SampleType drive_compensate = m_drive_compensate[chIdx].getNextValue();
                     const SampleType drive_mix = m_drive_mix_smoothers[chIdx].getNextValue();
                     const SampleType mix = m_mix_smoothers[chIdx].getNextValue();
                     const SampleType xn = inputSamples[i];
@@ -76,17 +94,23 @@ namespace comet
                     constexpr SampleType coeff = 0.4f;
                     positive = polettiWaveshaper(positive, 3.0f, coeff, coeff);
                     negative = polettiWaveshaper(negative, 3.0f, coeff, coeff);
-                    const SampleType blend = mixSamples(xn, (positive + negative) * 2.6f, drive_mix);
+                    const SampleType blend = mixSamples(xn, (positive + negative) * 2.6f, drive_mix) * drive_compensate;
 
                     outputSamples[i] = mixSamples(xn, blend, mix);
                 }
             }
+
+            m_low_shelf_amp.process(context);
         }
 
-        void setDrive(const SampleType newValue)
+        void setDriveDB(const SampleType newValue)
         {
             for (auto& drive : m_drive_smoothers) {
                 drive.setTargetValue(juce::Decibels::decibelsToGain(newValue));
+            }
+
+            for (auto& drive : m_drive_compensate) {
+                drive.setTargetValue(juce::Decibels::decibelsToGain(newValue * -0.5f));
             }
 
             for (auto& smoother : m_drive_mix_smoothers) {
@@ -94,7 +118,7 @@ namespace comet
             }
         }
 
-        void setMix(const SampleType newValue)
+        void setMixTo100(const SampleType newValue)
         {
             for (auto& mix : m_mix_smoothers) {
                 mix.setTargetValue(newValue * 0.01f);
@@ -102,8 +126,13 @@ namespace comet
         }
 
     private:
-        std::array<juce::SmoothedValue<SampleType>, 2> m_drive_smoothers, m_mix_smoothers, m_drive_mix_smoothers;
+
+        static constexpr SampleType m_band_split_cutoff = static_cast<SampleType>(100.0);
+
+        std::array<juce::SmoothedValue<SampleType>, 2> m_drive_smoothers, m_mix_smoothers, m_drive_mix_smoothers, m_drive_compensate;
         std::array<juce::dsp::LinkwitzRileyFilter<SampleType>, 2> m_positive_dc, m_negative_dc;
+
+        Filter<SampleType> m_low_shelf_cut, m_low_shelf_amp;
 
         SampleType mixSamples(const SampleType xn, const SampleType yn, const SampleType mix_zero_to_one)
         {

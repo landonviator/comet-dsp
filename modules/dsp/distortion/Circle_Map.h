@@ -3,11 +3,13 @@
 //
 
 #pragma once
+#include "../eq/Filter.h"
 
 namespace comet
 {
     template<typename SampleType>
-    class CircleMap final {
+    class CircleMap final
+    {
     public:
         CircleMap() = default;
 
@@ -16,14 +18,20 @@ namespace comet
             m_samplerate = static_cast<SampleType>(spec.sampleRate);
 
             initSmoother(m_drive);
-            initSmoother(m_saturation);
-            initSmoother(m_drive_mix_smoothers);
             initSmoother(m_mix);
 
-            for (auto& filter : m_band_splitter)
-            {
+            for (auto &filter: m_low_shelf_cut) {
                 filter.prepare(spec);
+                filter.setFilterType(Filter<SampleType>::FilterType::kLowShelf);
                 filter.setCutoffFrequency(m_band_split_cutoff);
+                filter.setGain(-10.0f);
+            }
+
+            for (auto &filter: m_low_shelf_amp) {
+                filter.prepare(spec);
+                filter.setFilterType(Filter<SampleType>::FilterType::kLowShelf);
+                filter.setCutoffFrequency(m_band_split_cutoff);
+                filter.setGain(10.0f);
             }
         }
 
@@ -38,8 +46,7 @@ namespace comet
             jassert(inputBlock.getNumChannels() == numChannels);
             jassert(inputBlock.getNumSamples() == numSamples);
 
-            for (size_t channel = 0; channel < numChannels; ++channel)
-            {
+            for (size_t channel = 0; channel < numChannels; ++channel) {
                 auto *inputSamples = inputBlock.getChannelPointer(channel);
                 auto *outputSamples = outputBlock.getChannelPointer(channel);
 
@@ -48,18 +55,13 @@ namespace comet
             }
         }
 
-        void setDrive(const SampleType value)
+        void setDriveDB(const SampleType value)
         {
             const auto drive = juce::jlimit(Drive::min, Drive::max, value) * Drive::multiplier;
             setSmoother(m_drive, drive);
-
-            const auto saturation = juce::jlimit(Drive::min, Drive::max, juce::Decibels::decibelsToGain(value * 0.5f));
-            setSmoother(m_saturation, saturation);
-
-            setSmoother(m_drive_mix_smoothers, value * 0.1f);
         }
 
-        void setMix(const SampleType value)
+        void setMixTo100(const SampleType value)
         {
             const auto mix = juce::jlimit(Mix::min, Mix::max, static_cast<SampleType>(value) * Mix::multiplier);
             setSmoother(m_mix, mix);
@@ -67,88 +69,75 @@ namespace comet
 
     private:
         // --- Parameter ranges ---
-        struct Drive {
-            static constexpr SampleType min        = static_cast<SampleType>(0.0);
-            static constexpr SampleType max        = static_cast<SampleType>(10.0);
+        struct Drive
+        {
+            static constexpr SampleType min = static_cast<SampleType>(0.0);
+            static constexpr SampleType max = static_cast<SampleType>(10.0);
             static constexpr SampleType multiplier = static_cast<SampleType>(0.095);
         };
 
-        struct Mix {
-            static constexpr SampleType min        = static_cast<SampleType>(0.0);
-            static constexpr SampleType max        = static_cast<SampleType>(100.0);
+        struct Mix
+        {
+            static constexpr SampleType min = static_cast<SampleType>(0.0);
+            static constexpr SampleType max = static_cast<SampleType>(100.0);
             static constexpr SampleType multiplier = static_cast<SampleType>(0.01);
         };
 
-        struct Out {
-            static constexpr SampleType min        = static_cast<SampleType>(-100.0);
-            static constexpr SampleType max        = static_cast<SampleType>(100.0);
-        };
-
-        struct Signal {
-            static constexpr SampleType min        = static_cast<SampleType>(-0.18);
-            static constexpr SampleType max        = static_cast<SampleType>(0.18);
+        struct Out
+        {
+            static constexpr SampleType min = static_cast<SampleType>(-100.0);
+            static constexpr SampleType max = static_cast<SampleType>(100.0);
         };
 
         // --- State ---
-        SampleType m_samplerate { static_cast<SampleType>(44100.0) };
+        SampleType m_samplerate{static_cast<SampleType>(44100.0)};
 
         // --- Smoothers ---
-        std::array<juce::SmoothedValue<SampleType>, 2> m_drive, m_saturation, m_drive_mix_smoothers;
+        std::array<juce::SmoothedValue<SampleType>, 2> m_drive;
         std::array<juce::SmoothedValue<SampleType>, 2> m_mix;
 
         // --- DSP ---
-        std::array<juce::dsp::LinkwitzRileyFilter<SampleType>, 2> m_band_splitter;
+        std::array<Filter<SampleType>, 2> m_low_shelf_cut, m_low_shelf_amp;
 
         // --- Constants ---
-        static constexpr SampleType m_2_pi               = static_cast<SampleType>(2.0) * juce::MathConstants<SampleType>::pi;
+        static constexpr SampleType m_2_pi = static_cast<SampleType>(2.0) * juce::MathConstants<SampleType>::pi;
         static constexpr SampleType m_track_mode_multiplier = static_cast<SampleType>(7.94);
-        static constexpr SampleType m_track_mode_inverse    = static_cast<SampleType>(0.126);
-        static constexpr SampleType m_band_split_cutoff     = static_cast<SampleType>(150.0);
+        static constexpr SampleType m_track_mode_inverse = static_cast<SampleType>(0.126);
+        static constexpr SampleType m_band_split_cutoff = static_cast<SampleType>(150.0);
 
         // --- DSP ---
         SampleType processSample(size_t channel, SampleType xn) noexcept
         {
-            // Smooth parameter values
-            const auto k   = m_drive[channel].getNextValue();
-            const auto s   = m_saturation[channel].getNextValue();
+            const auto k = m_drive[channel].getNextValue();
             const auto mix = m_mix[channel].getNextValue();
-            const auto drive_mix = m_drive_mix_smoothers[channel].getNextValue();
+            auto yn = xn;
 
-            // Band split
-            auto low = static_cast<SampleType>(0.0), high = static_cast<SampleType>(0.0);
-            m_band_splitter[channel].processSample(static_cast<int>(channel), xn, low, high);
+            yn = m_low_shelf_cut[channel].processSample(yn, channel);
+            yn = shapeBand(yn, k);
+            yn = m_low_shelf_amp[channel].processSample(yn, channel);
+            yn = mixSamples(xn, yn, mix);
 
-            // Waveshape the high band
-            const auto shaped = shapeBand(high, k, s);
-
-            // Recombine
-            const auto yn = mixSamples(xn, shaped + low, drive_mix);
-
-            // Mix
-            return mixSamples(xn, yn, mix);
+            return yn;
         }
 
-        static SampleType shapeBand(const SampleType high, const SampleType k, const SampleType s) noexcept
+        static SampleType shapeBand(const SampleType high, const SampleType k) noexcept
         {
-            const auto driven = high * m_track_mode_multiplier;
-            auto result = (driven + (k / m_2_pi) * std::sin(m_2_pi * driven)) * m_track_mode_inverse;
-            result = std::clamp(result * s, Signal::min, Signal::max);
-            return result;
+            auto xn = high * m_track_mode_multiplier;
+            xn = (xn + (k / m_2_pi) * std::sin(m_2_pi * xn)) * m_track_mode_inverse;
+            return xn;
         }
 
         // --- Helpers ---
         void initSmoother(std::array<juce::SmoothedValue<SampleType>, 2> &smoother) const
         {
-            for (auto &s: smoother)
-            {
+            for (auto &s: smoother) {
                 s.reset(m_samplerate, static_cast<SampleType>(0.02));
             }
         }
 
         static void setSmoother(std::array<juce::SmoothedValue<SampleType>, 2> &smoother, const SampleType value)
         {
-            for (auto &s: smoother)
-            {
+            for (auto &s: smoother) {
                 s.setTargetValue(value);
             }
         }
